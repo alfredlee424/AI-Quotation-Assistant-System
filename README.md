@@ -5,6 +5,7 @@
 [`app.py`](app.py) 已改為對話式報價：`./venv/bin/python -m streamlit run app.py`（Windows：`.\venv\Scripts\python.exe -m streamlit run app.py`）。
 
 - **先在對話決定產品類別**，再**一次貼上整份工單**，或**一問一答逐步訂製**；兩種方式走同一套規則，結果相同。
+- **工單簡寫**（2026-12-10）：`胡817`、`圓孔1靠單`、`單鋁13.5X40*1`、`6尺胡桃圓桶腳+3.5尺轉盤`、`90X180 船型會議桌+V型腳` 等現場寫法，送出前先由 [`local_quote/shorthand.py`](local_quote/shorthand.py) 改寫成正式條件（只用主檔確實存在的名稱，多個候選仍詢問）。對照表見[對話式報價操作說明](docs/對話式報價操作說明.md)「工單簡寫」。
 - 右側報價單：上方列出項目名稱（主席／列席／轉角…，未命名為第1項、第2項）與數量；多個項目可切換查看明細；缺漏以紅字提醒；下方顯示未稅金額、稅率與總額。
 - 規則沿用 [`four_quote_acceptance.py --local-db`](four_quote_acceptance.py) 的本機規則（[`local_quote/dynamic.py`](local_quote/dynamic.py)），**不是 LLM**。主檔唯讀取自 [`.env`](.env) 的本機資料庫。
 - 報價完整（沒有紅字）後，填操作人、勾選確認，按「保存到資料庫（ordqdt_ai）」即逐項保存，**每個項目各自一個單號**（同 ERP 一項一單；`DQ` 單號，與 `four_quote_acceptance.py --local-db` 相同的逐張保存服務）；保存後鎖定。

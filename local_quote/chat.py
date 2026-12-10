@@ -18,6 +18,9 @@ send(text) -> 助理回覆；同時記入 messages。quote() -> 報價單檢視�
    每句「部位＋動詞（改／換／用…）＋規格片段」對主檔名稱做唯一比對（上版→上板、3.5→3.5夾板），
    唯一才改寫成正式條件；多個可能則列出請使用者指明，絕不猜。仍找不到、或與既有條件
    衝突且無法取代者不加入並說明。整份貼上則全部保留，缺漏由報價單紅字提示。
+   在此之前，每則訊息（整份貼上或單行）先經 shorthand.expand 把工單簡寫（胡817、圓孔1靠單、
+   單鋁13.5X40*1、6尺胡桃圓桶腳+3.5尺轉盤…）改寫成正式條件；只改寫成主檔確實存在的名稱，
+   多個候選照舊詢問。對照表與推定項目見 shorthand.py 檔頭。
 
 5. save(store, actor=...)：全部完整後逐項保存，每個項目各自一個單號（DynamicStore，DQ 單號，
    寫入 ordqdt_ai 與 quote_snapshot_document）。任一項保存後即鎖定，須「重新開始」才能建立新報價。
@@ -38,6 +41,7 @@ from uuid import uuid4
 
 from . import dynamic
 from . import semantic_normalization as normalization
+from . import shorthand
 from .catalog import option_identity
 from .dynamic_presentation import report_rows
 from .dynamic_v1 import _ITEM, _norm
@@ -231,6 +235,10 @@ class ChatSession:
                 lines = lines[1:]
             if not lines:
                 return "\n".join(notes + [self._item_hint()])
+        lines, rewrites = shorthand.expand(lines, self.catalog)
+        notes.extend(rewrites)
+        if not lines:
+            return "\n".join(notes) if notes else "沒有可加入的內容。"
         return self._apply(lines, notes)
 
     # ── 產品類別 ──────────────────────────────────────────
