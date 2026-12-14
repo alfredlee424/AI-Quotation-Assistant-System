@@ -12,6 +12,7 @@ from local_quote.dynamic_presentation import (compact_rows, hierarchy_rows, lega
                                               report_rows, safe_cell, screen_rows,
                                               semantic_rows, semantic_text, tsv)
 from local_quote.dynamic_storage import DynamicStore, validate_actor
+from local_quote.dynamic_v1 import blocking
 from local_quote.dynamic_workflow import DynamicWorkspace
 from local_quote.catalog import option_identity
 from local_quote.storage import BatchStore, StorageError
@@ -225,7 +226,7 @@ def _resolutions(ws, child, disabled):
     for rid, source in fragments.items():
         if rid in external:
             st.info(f"原文第 {source['line']} 行待圖面／訂單核對：{source['original']}。"
-                    "目前保留待核對；不提供客製或外部確認重述捷徑，不可為通過而忽略需求。")
+                    "不提供客製或外部確認重述捷徑；位置類（靠單）只列備註、不擋保存，其餘仍須核對。")
             continue
         old = _mapping(ws, child["id"], "resolutions").get(rid, {})
         prefix = f"dq_resolution:{child['id']}:{rid}"
@@ -308,10 +309,14 @@ def _show(child, catalog, *, receipt=None, key):
     else:
         st.metric("已知成本小計（非完整合計）", calc["known_cost"])
         st.warning("尚有需求／結構／成本缺口，不可固定或保存。")
-    if child["issues"]:
-        with st.expander(f"待處理原因（{len(child['issues'])} 項）"):
-            for issue in child["issues"]:
+    pending = blocking(child["issues"])
+    if pending:
+        with st.expander(f"待處理原因（{len(pending)} 項）"):
+            for issue in pending:
                 st.text("待處理：" + issue["message"])
+    for issue in child["issues"]:
+        if issue not in pending:
+            st.caption("備註（不影響金額）：" + issue["message"])
     st.text("正式單號：" + (receipt["ref_no"] if receipt else "尚未配號"))
     _download(child, catalog, receipt=receipt, key=key)
 

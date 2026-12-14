@@ -74,7 +74,8 @@ def summary_frame(view):
                           "數量": item["qty"], "單價（未稅）": money(item["unit_price"]),
                           "小計（未稅）": money(item["amount"]),
                           "報價單號": safe_cell(item["ref_no"] or ""),
-                          "狀態": "" if item["ready"] else f"缺 {len(item['gaps'])} 項"}
+                          "狀態": "" if item["ready"] else f"缺 {len(item['gaps'])} 項",
+                          "備註": safe_cell("；".join(item.get("notes", [])))}
                          for item in view["items"]])
 
 
@@ -84,7 +85,8 @@ def detail_frame(item):
                           "數量": number(row["qty"]), "用料量": number(row["stdqty"]),
                           "裁切量": number(row["stdpar"]), "單價": number(row["compri"]),
                           "金額": "" if row["amount"] is None else money(row["amount"]),
-                          "缺漏": row["missing"] or ""} for row in item["rows"]])
+                          "缺漏": row["missing"] or "",
+                          "註記": "用量預設1/1" if row.get("default_usage") else ""} for row in item["rows"]])
 
 
 def _save(chat, store, view):
@@ -142,6 +144,8 @@ def _quote(chat, store):
     st.caption(f"{item['name']}｜{item['description']}｜數量 {item['qty']}")
     if item["gaps"]:
         red(["缺漏提醒："] + ["・" + gap for gap in item["gaps"]])
+    if item.get("notes"):
+        st.info("備註（不影響金額，可保存）：\n" + "\n".join("・" + note for note in item["notes"]))
     st.dataframe(_red_rows(detail_frame(item), "缺漏"), hide_index=True, width="stretch", height=420)
     totals = view["totals"]
     if not totals["complete"]:

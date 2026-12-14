@@ -236,9 +236,13 @@ class _TypedChild(_Child):
                 r["status"] = "pending_external" if kind == "external_confirmation" else "pending_units"
                 self.child["requirements"].append(dict(id=key, text=source["text"], kind=gap_kind, source=source,
                                                        candidates=[], resolution_id=source["fragment_id"]))
+                # 位置類（孔靠單、格靠單）只缺靠哪一邊，不影響用料與金額：列為備註（NOTE_KIND），不擋完整。
+                # 照圖挖孔（可能影響孔數）與單位待確認仍是缺口。
+                advisory = kind == "external_confirmation" and r["attribute"] == "position"
                 self.issue(source["fragment_id"] if gap_kind == "units" else key,
+                           f"「{source['text']}」位置待圖面／訂單核對（不影響金額）" if advisory else
                            "已解析，待圖面／訂單核對，不推定坐標" if kind == "external_confirmation" else
-                           "已解析尺寸，單位待確認；不推定換算或成本", gap_kind,
+                           "已解析尺寸，單位待確認；不推定換算或成本", _v1.NOTE_KIND if advisory else gap_kind,
                            source=source, resolution_id=source["fragment_id"], normalized_id=key)
                 r["requirement_ids"] = [key]
                 continue

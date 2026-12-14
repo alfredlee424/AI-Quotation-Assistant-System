@@ -12,6 +12,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from local_quote import dynamic_v1
 from local_quote.catalog import build_catalog
 from local_quote.dynamic import analyze, freeze, reconcile_frozen, validate, validate_document
 
@@ -344,11 +345,11 @@ class DynamicTests(unittest.TestCase):
             self.assertTrue(any("需要建立部件成本" in g["message"] for g in result["gaps"]))
 
     def test_ordqty_missing_driver_duplicate_or_zero_divisor_no_fallback(self):
-        for mode in ("missing", "wrong_code", "wrong_driver", "duplicate", "zero", "null"):
+        # 完全沒有規則改比照 ERP 預設 1/1（見 test_no_ordqty_rules_default_to_erp_per_item_with_note）；
+        # 有規則但對不到、重複或無效仍不得退回預設。
+        for mode in ("wrong_code", "wrong_driver", "duplicate", "zero", "null"):
             cat = deepcopy(self.cat)
-            if mode == "missing":
-                cat["rules"][BOARD] = []
-            elif mode == "wrong_code":
+            if mode == "wrong_code":
                 cat["rules"][BOARD] = [cat["rules"][BOARD][1]]
             elif mode == "wrong_driver":
                 cat["rules"][BOARD][0]["part_path"] = "OTHER\\A001"
@@ -615,13 +616,23 @@ class DynamicTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_document(document, trusted_catalog_digest="untrusted")
 
-    def test_non_cmt1_does_not_inherit_per_item_policy(self):
+    def test_no_ordqty_rules_default_to_erp_per_item_with_note(self):
+        """比照 ERP orda60：任何類別中主檔沒有 ordqty 規則的有價部件以 1/1 計，逐列標示並列備註（不擋完整）。"""
         cat = fixture(code="ZZ")
         result = analyze("主檔配置-----1", cat)
-        self.assertTrue(result["gaps"])
         choices, result = operator_choices("主檔配置-----1", cat)
-        self.assertFalse(child(result)["ready"])
-        self.assertIsNone(item(result, r"ZZ\A001\S010")["stdqty"])
+        shape = item(result, r"ZZ\A001\S010")
+        self.assertEqual((shape["stdqty"], shape["stdpar"]), ("1", "1"))
+        self.assertEqual(shape["sources"]["stdqty"], dynamic_v1.ERP_DEFAULT_SOURCE)
+        self.assertTrue(shape["default_usage"])
+        notes = [i for i in child(result)["issues"] if i["id"] == "default_usage"]
+        self.assertEqual([n["kind"] for n in notes], [dynamic_v1.NOTE_KIND])
+        self.assertIn(shape["label"], notes[0]["message"])
+        board = deepcopy(self.cat)
+        board["rules"][BOARD] = []
+        result = analyze(SOURCE, board)
+        self.assertEqual(item(result, BOARD)["sources"]["stdqty"], dynamic_v1.ERP_DEFAULT_SOURCE)
+        self.assertNotIn("cost:" + BOARD, {i["id"] for i in child(result)["issues"]})
 
     def test_import_has_no_agent_database_storage_or_config_side_effects(self):
         code = (

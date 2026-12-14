@@ -1,11 +1,13 @@
 """工單簡寫改寫（local_quote/shorthand.py）：CMTA 用 docs/ord*.txt 離線主檔走完整對話；DTA／MTA 用小型合成主檔。
 
 工單樣本取自 logs/test_sem.txt（@ 後為目標未稅單價，不是規格）。"""
+from decimal import Decimal
 import unittest
 
 from local_quote import shorthand
 from test_local_chat import DOCS, SEM, session
 
+PAPER_DIVIDER = "局部：隔板40高 4*8*3mm MDF胡桃紙"
 FULL_VIBE = """彎角75X75--------------2(圓孔1靠單/格靠單)    @6100
 平直75X240----------------1(單鋁13.5X40*1靠單/格靠單)  @9600
 平直75X150----------------6(單鋁13.5X40*1置中/格置中)  @7400
@@ -95,11 +97,12 @@ class CmtaShorthandTests(unittest.TestCase):
         chat.send("CMTA")
         reply = chat.send(FULL_VIBE)
         self.assertEqual(chat.source_text.splitlines(), [
-            "1/4圓75*75-----2(1孔6公分圓/孔靠單/格靠單)", "局部：隔板40高 隔板靠單",
-            "平直75X240-----1(1個單掀鋁13.5X40/格靠單)", "局部：隔板40高 隔板靠單",
-            "平直75X150-----6(1個單掀鋁13.5X40)", "局部：隔板40高 隔板置中",
-            "平彎75X150-----2(1個單掀鋁13.5X40)", "局部：隔板40高 隔板置中",
-            "共用：817胡/噴胡", "共用：桌下走線/腳2片不挖走線孔"])
+            "1/4圓75*75-----2(1孔6公分圓/孔靠單/格靠單)", "局部：隔板40高 隔板靠單", PAPER_DIVIDER,
+            "平直75X240-----1(1個單掀鋁13.5X40/格靠單)", "局部：隔板40高 隔板靠單", PAPER_DIVIDER,
+            "平直75X150-----6(1個單掀鋁13.5X40)", "局部：隔板40高 隔板置中", PAPER_DIVIDER,
+            "平彎75X150-----2(1個單掀鋁13.5X40)", "局部：隔板40高 隔板置中", PAPER_DIVIDER,
+            "共用：817胡/噴胡", "共用：桌下走線/腳2片不挖走線孔", "共用：環式腳", "共用：腳 4*8*3mm MDF胡桃紙"])
+        self.assertIn("依 ERP 每桌 1 組腳", reply)
         self.assertIn("格＝隔板40高為依金額推定", reply)
         self.assertIn("「撕膜」→ 工序備註", reply)
         self.assertIn("1. 40*13.5銀鋁單掀\n2. 40*13.5黑鋁單掀", reply)  # 銀／黑不猜，照舊詢問
@@ -107,6 +110,58 @@ class CmtaShorthandTests(unittest.TestCase):
             self.assertFalse([g for g in item["gaps"] if "客製化新件" in g or "衝突" in g], item["name"])
             self.assertIn("缺規格：桌面／美耐板顏色", item["gaps"])  # 工單沒寫的材料仍列為缺漏
         self.assertTrue(all(any("桌下走線" in g for g in i["gaps"]) for i in chat.quote()["items"]))
+
+    def test_one_leg_set_per_table_and_walnut_paper_on_legs_and_divider(self):
+        """依 ERP（docs/ordopt1.txt）：每桌 1 組腳，「腳N片」不乘片數；胡桃系的腳與隔板用 MDF胡桃紙。"""
+        def answer(text, choose_leg="60寬環式腳"):
+            chat = session()
+            chat.send("CMTA")
+            reply = chat.send(text)
+            for _ in range(12):
+                if "請選擇" not in reply:
+                    break
+                question = [line for line in reply.splitlines() if "請選擇" in line][-1]
+                reply = chat.send(choose_leg if "環式腳" in reply.split(question)[1] else "1")
+            return chat.children[0], chat.quote()["items"][0]
+
+        head = "彎角75X75--------------1(圓孔1靠單/格靠單)\n胡817/噴胡\n"
+        child, two = answer(head + "桌下走線/腳2片不挖走線孔")
+        _, one = answer(head + "桌下走線/腳1片不挖走線孔")
+        self.assertEqual(two["unit_price"], one["unit_price"])  # 片數不乘腳
+        chosen = {s["path"]: s["codsc"] for s in child["selections"].values()}
+        self.assertEqual(chosen[r"CMTA\B001\S005\S008"], "4*8*3mm MDF胡桃紙")
+        self.assertEqual(chosen[r"CMTA\A001\S050\S005\S008"], "4*8*3mm MDF胡桃紙")
+        self.assertEqual(chosen[r"CMTA\B001\W001\W020"], "色紙貼合")  # 色紙 → 自動帶色紙貼合，不再詢問
+        self.assertNotIn(r"CMTA\B001\S005\S001", chosen)  # 腳不用 817 美耐皿
+        legs = [i for i in child["items"] if i["path"].startswith("CMTA\\B001") and i.get("raw_cost")]
+        self.assertEqual({i["qty"] for i in legs}, {"1"})
+        plain = answer(head + "桌下走線/腳2片")[1]  # 未寫不挖走線孔：同樣加腳，不留未知片段
+        self.assertFalse([g for g in plain["gaps"] if "客製化新件" in g])
+
+    def test_side_position_is_a_note_not_a_gap(self):
+        """「靠單」只缺靠哪一邊、不影響金額：列備註，品項可完整（logs chat_quote_20261211_111319）。"""
+        chat = session()
+        chat.send("CMTA")
+        reply = chat.send("彎角75X75--------------1(圓孔1靠單/格靠單)\n胡817/噴胡\n桌下走線/腳2片不挖走線孔")
+        self.assertIn("📝 備註：「孔靠單」位置待圖面／訂單核對（不影響金額）", reply)
+        for _ in range(12):
+            if "請選擇" not in reply:
+                break
+            reply = chat.send("60寬環式腳" if "1. 45寬環式腳" in reply else "1")
+        item = chat.quote()["items"][0]
+        self.assertTrue(item["ready"], item["gaps"])
+        self.assertEqual(item["gaps"], [])
+        self.assertEqual(item["notes"], ["「孔靠單」位置待圖面／訂單核對（不影響金額）",
+                                         "「格靠單」位置待圖面／訂單核對（不影響金額）"])
+        self.assertIn("✅ 全部 1 項已完整", reply)
+
+    def test_leg_size_is_not_added_twice_or_when_legs_are_forbidden(self):
+        chat = session()
+        chat.send("CMTA")
+        lines, notes = shorthand.expand(["彎角75X75-----1", "共用：", "817胡/腳2片不挖走線孔/無木腳"], chat.catalog)
+        self.assertFalse([line for line in lines if "環式腳" in line])
+        lines, _ = shorthand.expand(["彎角75X75-----1(55寬環式腳)", "腳2片不挖走線孔"], chat.catalog)
+        self.assertFalse([line for line in lines if line == "環式腳"])
 
     def test_single_order_line_applies_to_the_current_item_only(self):
         chat = session()

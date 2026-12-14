@@ -98,7 +98,13 @@ class BlockSemanticsTests(unittest.TestCase):
                     # 無單位 ≤10 視為台尺；合成主檔沒有 30.3 公分換算後的近似尺寸，只允許尺寸待主檔。
                     self.assertFalse([r for r in requirements(c) if r["status"] == "pending_master"
                                       and not r["value"].get("approximate")])
-                    self.assertFalse(c["ready"])  # 原句的圖面或單位未核對，不是假完成。
+                    # 圖面（照圖挖孔）或單位未核對仍不是完成；只剩位置類（靠單）時列備註、可完成。
+                    notes = [i for i in c["issues"] if i["kind"] == "note"]
+                    if group == 1:
+                        self.assertTrue(c["ready"], c["issues"])
+                        self.assertTrue(notes and all("靠單" in i["message"] for i in notes))
+                        continue
+                    self.assertFalse(c["ready"])
                     self.assertNotIn("total_cost", c["calc"])
                     self.assertTrue(set(c["active_paths"]) <= self.cat["nodes"].keys())
                     for r in requirements(c):

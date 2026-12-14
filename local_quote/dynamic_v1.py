@@ -69,6 +69,9 @@ PER_ITEM_OPTIONS = frozenset({"S010", "S015", "S020", "S022", "S025", "S030",
                              "W010", "W020", "W030", "W040", "W050", "W060", "W070"})
 # 每件 1／1 用量政策適用的產品類別（同為環式會議桌主檔結構）。
 PER_ITEM_PRODKINDS = frozenset({"CMT1", "CMTA"})
+# 比照 ERP orda60：主檔完全沒有 ordqty 規則的有價部件，用量以 1／1 計，並逐列標示供人工核對。
+# 有規則但驅動代碼對不到（主檔漏建該尺寸用量）仍列缺口，不套預設。
+ERP_DEFAULT_SOURCE = "erp_default_per_item"
 _INPUTS = ("choices", "customs", "overrides", "resolutions")
 _ITEM = re.compile(r"^(.+?)\s*[-─－—]{2,}\s*([1-9]\d*)(?![\d.])\s*(.*)$")
 _ORDER_HEADER = re.compile(r"^(?:[（(]\s*\d+\s*[）)]\s*)?(\d{8,9}-\d+\s*[^\d\s].*)$")
@@ -164,6 +167,15 @@ def _source(source):
             or not isinstance(source["document_id"], str) or not source["document_id"].strip()):
         raise ValueError("source 必須為字串或 {text, document_id}")
     return deepcopy(source)
+
+
+# 備註：列出但不擋完整／保存（例：孔靠單位置待訂單核對，不影響金額）。
+NOTE_KIND = "note"
+
+
+def blocking(issues):
+    """會擋住完整／保存的問題（排除備註）。"""
+    return [i for i in issues if i["kind"] != NOTE_KIND]
 
 
 def _issue(key, message, *, child_id=None, kind="confirmation", candidates=(), **extra):
@@ -272,6 +284,12 @@ class _Child:
         label = self.cat["labels"][self.cat["nodes"][path]["optnoc"]]
         return (self.cat["nodes"][path]["optnoc"] in {"S020", "S022", "S025", "S030", "S035", "S040"}
                 or any(s in label for s in ("線盒", "孔", "走線", "置物", "配件")))
+
+    def counted_legs(self, path, item):
+        """品項下一層的木腳尺寸節點且數量明寫（每桌N個…環式腳）。"""
+        node = self.cat["nodes"][path]
+        return (item["sources"].get("line_qty") == "source_requirement" and node["pathf"] not in self.cat["nodes"]
+                and "腳" in self.cat["labels"][node["optnoc"]])
 
     def put(self, option, key, qty, basis, origin, audit=None, quantity_source="BOM_per_product_policy"):
         path = option["path"]
@@ -542,6 +560,7 @@ class _Child:
         selected, nodes = self.child["selections"], self.cat["nodes"]
         known = Decimal(0)
         by_path = {}
+        defaulted = []
         try:
             factor = _number(self.cat["category"].get("quo_rate"), positive=True)
         except ValueError:
@@ -566,10 +585,11 @@ class _Child:
                                    line_qty=selection["quantity_source"] if values["line_qty"] is not None else "unknown")
             # 配件子部件沿最近配件父層繼承實際每桌量／總量；明示子件數量不覆寫。
             # 只繼承已計算父列，故父列人工數量補填亦可正確驅動其下用料。
+            # 明寫每桌片數的木腳（工單「腳2片」）同理：腳下各用料乘上片數。
             if selection["quantity_source"] == "BOM_per_product_policy" and not self.accessory(path):
                 parent = nodes[path]["pathf"]
                 while parent in nodes:
-                    if self.accessory(parent) and parent in by_path:
+                    if parent in by_path and (self.accessory(parent) or self.counted_legs(parent, by_path[parent])):
                         parent_item = by_path[parent]
                         values["line_qty"] = parent_item["line_qty"]
                         item["quantity_basis"] = parent_item["quantity_basis"]
@@ -621,10 +641,18 @@ class _Child:
             # 明確零成本結構列可不需要用量；不替空白製造 1/1。
             zero_structure = (parsed["compri"] == 0 and not selection["custom"]
                               and (selection["structural"] or any(n["pathf"] == path for n in nodes.values())))
-            missing = [f for f, value in parsed.items() if value is None
-                       and not (zero_structure and not rules and f in {"stdqty", "stdpar"})]
             if zero_structure:
                 item["sources"]["zero_cost"] = "explicit_zero_structural_master"
+            elif not rules:
+                fill = [f for f in ("stdqty", "stdpar") if parsed[f] is None]
+                for field in fill:
+                    parsed[field], item[field] = Decimal(1), "1"
+                    item["sources"][field] = ERP_DEFAULT_SOURCE
+                if fill and parsed["compri"] != 0:  # 0 元列 1/1 不影響金額，不標示
+                    item["default_usage"] = True
+                    defaulted.append(item["label"] + (f"（{item['codsc']}）" if item["codsc"] else ""))
+            missing = [f for f, value in parsed.items() if value is None
+                       and not (zero_structure and not rules and f in {"stdqty", "stdpar"})]
             if missing:
                 kind = "quantity" if missing == ["line_qty"] else "cost"
                 self.issue("cost:" + path, "需要建立部件成本：" + path + "（" + ",".join(missing) + "）",
@@ -645,12 +673,15 @@ class _Child:
             if factor is not None:
                 item["amount"] = _money(cost * factor)
             known += cost
+        if defaulted:
+            self.issue("default_usage", "用量預設 1/1（主檔無 ordqty，比照 ERP，請核對）：" + "、".join(defaulted),
+                       NOTE_KIND)
         for name in _INPUTS:
             for key in sorted(set(self.inputs[name]) - self.used[name]):
                 self.issue(name + ":" + key, "過期、多餘或未啟用的人工輸入：" + key, "stale_input")
         if not self.child["items"]:
             self.issue("empty", "沒有啟用的完整產品結構", "structure")
-        self.child["ready"] = not self.child["issues"]
+        self.child["ready"] = not blocking(self.child["issues"])
         calc = dict(known_cost=_money(known), complete=self.child["ready"], quote_rate=str(factor) if factor else None,
                     tax_rate="0.05", rounding="Decimal precision=80; ROUND_HALF_UP; round totals after summation",
                     pricing_policy="成本×invdoc.quo_rate；折扣0%；外加5%稅")

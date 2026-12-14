@@ -44,7 +44,7 @@ from . import semantic_normalization as normalization
 from . import shorthand
 from .catalog import option_identity
 from .dynamic_presentation import report_rows
-from .dynamic_v1 import _ITEM, _norm
+from .dynamic_v1 import NOTE_KIND, _ITEM, _norm, blocking
 
 RESET_WORDS = {"重新開始", "重來", "reset"}
 UNDO_WORDS = {"復原", "上一步", "undo"}
@@ -578,7 +578,7 @@ class ChatSession:
         """單一項目的缺漏說明（報價單紅字）；同一部位只列一次。"""
         missing = [i["path"] for i in child["items"] if not i["selected"]]
         result = ["缺規格：" + self.part(p) for p in missing]
-        for issue in child["issues"]:
+        for issue in blocking(child["issues"]):
             key = issue["id"]
             if issue["kind"] == "structure" and key.startswith("missing:"):
                 continue
@@ -587,14 +587,19 @@ class ChatSession:
             result.append(self._humanize(issue["message"]))
         return list(dict.fromkeys(result))
 
+    def notes(self, child):
+        """不影響金額、不擋完整的備註（例：孔靠單位置待訂單核對）。"""
+        return list(dict.fromkeys(self._humanize(i["message"]) for i in child["issues"] if i["kind"] == NOTE_KIND))
+
     def _new_problems(self, first):
-        """本則訊息新增的行所造成、且無法用提問解決的問題。"""
+        """本則訊息新增的行所造成、且無法用提問解決的問題；備註以 📝 標示。"""
         found = []
         for child in self.children:
             for issue in child["issues"]:
                 line = (issue.get("source") or {}).get("line") or issue.get("source_line") or 0
                 if line >= first and not (issue["kind"] == "selection" and issue["candidates"]):
-                    found.append("⚠️ " + self._humanize(issue["message"]))
+                    note = issue["kind"] == NOTE_KIND
+                    found.append(("📝 備註：" if note else "⚠️ ") + self._humanize(issue["message"]))
         return list(dict.fromkeys(found))[:8]
 
     def _status(self):
@@ -631,7 +636,7 @@ class ChatSession:
             untaxed += amount or 0
             rows = [dict(depth=i["depth"], label=i["label"], path=i["path"], code=i.get("code"), codsc=i.get("codsc"),
                          qty=i.get("qty"), stdqty=i.get("stdqty"), stdpar=i.get("stdpar"), compri=i.get("compri"),
-                         amount=i.get("amount"),
+                         amount=i.get("amount"), default_usage=bool(i.get("default_usage")),
                          missing=None if i["selected"] and i.get("part_cost") is not None else
                          "待選規格" if not i["selected"] else "待補數量／成本") for i in child["items"]]
             head = _ITEM.fullmatch(child["description"].strip())
@@ -640,6 +645,7 @@ class ChatSession:
                 description = description[len(child["label"]):].strip()  # 名稱已在「項目」欄，內容不重複
             items.append(dict(id=child["id"], name=self.name(child), description=description,
                               qty=child["product_qty"], ready=child["ready"], rows=rows, gaps=self.gaps(child),
+                              notes=self.notes(child),
                               ref_no=self.saved_items.get(child["id"], {}).get("ref_no"),
                               amount=None if amount is None else _money(amount),
                               unit_price=None if amount is None else _money(amount / child["product_qty"])))

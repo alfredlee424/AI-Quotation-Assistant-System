@@ -18,7 +18,7 @@ from decimal import Context, Decimal, ROUND_HALF_UP, localcontext
 import re
 
 from . import dynamic
-from .dynamic_v1 import _audit, _digest, _money, _plain
+from .dynamic_v1 import _audit, _digest, _money, _plain, blocking
 
 VERSION = "combined-1"
 DOCUMENT_TYPE = "local_dynamic_combined"
@@ -67,7 +67,7 @@ def blocks(analysis):
                                group=child["group"], group_ordinal=child["group_ordinal"],
                                description=child["description"], product_qty=child["product_qty"],
                                items=deepcopy(items), issues=deepcopy(issues),
-                               ready=not issues and not pending and bool(items)))
+                               ready=not blocking(issues) and not pending and bool(items)))
     return result
 
 

@@ -20,6 +20,8 @@ CMTA 環式會議桌（工單：「彎角75X75-----2(圓孔1靠單/格靠單)」
   …靠單／…置中      → 孔靠單／孔置中（接在圓孔、單鋁之後）
   格靠單／格置中     → 原樣保留，另加「隔板40高 隔板靠單／隔板置中」（推定）
   胡817              → 817胡；撕膜 → 撕保護膜；無走線槽 → 不加桌下走線槽（移除）
+  腳N片(不挖走線孔)  → 另加「環式腳」，每桌 1 組（ERP 慣例；寬度由詢問選擇；「不挖走線孔」照舊交給解析器）
+  共用色號（817胡）  → 腳、隔板加同色系 MDF 色紙「4*8*3mm MDF胡桃紙」（ERP 慣例；解析器只套桌面）
   @單價              → 移除（目標價不是規格）
   整份貼上時，最後一個品項之後只含上述全單說明的行加「共用：」（原本只會套到最後一項）。
 
@@ -41,6 +43,7 @@ MTA 會議桌（工單：「90X180 船型會議桌+V型腳」＋規格說明行�
 from __future__ import annotations
 
 from decimal import Decimal
+import os
 import re
 
 from . import semantic_normalization as normalization
@@ -56,12 +59,17 @@ _POSITION = {"靠單": "孔靠單", "置中": "孔置中"}
 DIVIDER_LABEL = "隔板40高"
 # 解析器已認得、屬全單說明的簡寫（semantic_normalization.normalize）；用於判斷是否改為「共用：」。
 _ORDER_WORDS = re.compile(r"817胡(?:桃)?|噴胡(?:桃)?|噴紅木|噴白橡|紅胡340|面808白橡|腳白橡紙|(?:有)?桌下走線"
-                          r"|腳\s*(?:[1-9]\d*|兩)片不挖走[線縣]孔|腳粒鎖好|撕保護膜|單面置物[版板]|面?無孔")
+                          r"|腳\s*(?:[1-9]\d*|兩)片不挖走[線縣]孔|腳粒鎖好|撕保護膜|單面置物[版板]|面?無孔|無木腳")
 _ORDER_ALIASES = {"胡817": "817胡"}
 _NOTE_ONLY = "工序備註，主檔沒有對應、不計價，只記在對話紀錄"
 _DROP = {"無走線槽": "不加桌下走線槽", "無桌下走線槽": "不加桌下走線槽",
          "腳粒鎖好": _NOTE_ONLY, "撕膜": _NOTE_ONLY, "撕保護膜": _NOTE_ONLY}
 _DTA_COLORS = {"胡桃": "胡桃2317"}
+# ERP 色紙色系：桌面色號 → MDF 色紙（4*8*3mm MDF胡桃紙／白橡紙／紅木紙）。
+_PAPER_HUES = {"817": "胡桃", "808": "白橡", "340": "紅木"}
+_LEGS = re.compile(r"腳\s*([1-9]\d*|兩)片")
+# 全單桌面色號（解析器只套桌面）；隔板、腳另以「部位 主檔顏色名稱」明示。
+_COLOR = re.compile(r"(?<![腳板])(?:面)?(\d{3})胡(?:桃)?|紅胡(\d{3})|面(\d{3})白橡")
 
 
 class _Master:
@@ -102,6 +110,30 @@ class _Master:
                 return name
         return None
 
+    def paper(self, code, area, label=None):
+        """色號對應的 MDF 色紙（817 → 4*8*3mm MDF胡桃紙）；label 限定部位（隔板40高）。主檔唯一時才回傳。"""
+        hue = _PAPER_HUES.get(code)
+        if hue is None:
+            return None
+        found = set()
+        for path, options in self.cat["options"].items():
+            if path not in self.cat["nodes"]:
+                continue
+            part, node_label, ancestors = normalization.path_traits(self.cat, path)
+            if part == area and "貼紙" in node_label and (label is None or label in ancestors.split("/")):
+                found.update(o["codsc"] for o in options if o["codsc"].endswith(hue + "紙"))
+        return found.pop() if len(found) == 1 else None
+
+    def leg_size(self):
+        """木腳尺寸各規格的共同名稱（45寬環式腳／55寬環式腳 → 環式腳），交給詢問選擇寬度。"""
+        names = sorted({name for lab, rows in self.by_label.items() if "腳" in lab and "尺寸" in lab
+                        for a, name in rows if a == "legs"})
+        if len(names) == 1:
+            return names[0]
+        common = os.path.commonprefix([n[::-1] for n in names])[::-1]
+        common = re.sub(r"^[寬高長深]", "", common)
+        return common if len(common) >= 2 and common.endswith("腳") else None
+
     def round_hole_diameter(self):
         sizes = {m[1] for name in self.names() if "圓孔" in name
                  for m in [re.search(rf"({_NUM})\s*(?:公分|cm)", name, re.I)] if m}
@@ -118,12 +150,55 @@ def expand(lines, catalog):
             line = line[:price.start()].rstrip()
         stripped.append(line)
     rewritten = [_line(line, master, notes) for line in stripped]
+    _apply_order_parts(rewritten, stripped, master, notes)
     items = [n for n, (kind, _) in enumerate(rewritten) if kind == "item"]
     for n, (kind, new) in enumerate(rewritten):
         if kind == "order" and len(items) >= 2 and n > items[-1]:
             new = ["共用：" + text for text in new]
         out.extend(new)
     return out, notes
+
+
+def _apply_order_parts(rewritten, original, master, notes):
+    """全單說明行的「腳N片」與桌面色號，依 ERP 實際報價（docs/ordopt1.txt）延伸到腳與隔板。
+
+    * 腳N片 → <木腳尺寸共同名稱>（環式腳）：ERP 每張桌子固定 1 組 B001，「N片」是一組腳的側板數，
+      不乘片數；寬度由詢問選擇。「不挖走線孔」照舊交給解析器。
+    * 色號（817胡）→ 腳與隔板用同色系的 MDF 色紙（ERP 胡桃系訂單：腳、隔板皆 4*8*3mm MDF胡桃紙）：
+      有腳時加「腳 <胡桃紙>」，有「格」的品項加「隔板40高 <胡桃紙>」。
+      已寫腳面材（腳白橡紙）或腳尺寸時不重複加入。"""
+    orders = [n for n, (kind, _) in enumerate(rewritten) if kind == "order"]
+    text = "\n".join("/".join(rewritten[n][1]) for n in orders)
+    codes = {next(g for g in m.groups() if g) for m in _COLOR.finditer(text)}
+    code = codes.pop() if len(codes) == 1 else None
+    leg_material = re.search(r"腳\s*(?:白橡紙|\d{3})", text)
+    written_size = any(re.search(r"寬\S*腳", "\n".join(new)) for _, new in rewritten)
+    done = False
+    for n in orders:
+        found = _LEGS.search(original[n])
+        if not found or done:
+            continue
+        done = True
+        size = master.leg_size()
+        if written_size or size is None or "無木腳" in text:
+            notes.append(f"工單簡寫：「{found[0]}」未加入腳尺寸（{'已寫腳尺寸' if written_size else '主檔沒有木腳尺寸或已寫無木腳'}）")
+            continue
+        added = [size]
+        paper = code and not leg_material and master.paper(code, "legs")
+        if paper:
+            added.append(f"腳 {paper}")
+        rewritten[n][1].extend(added)
+        notes.append(f"工單簡寫：「{found[0]}」→「{'、'.join(added)}」（依 ERP 每桌 1 組腳；腳寬由詢問選擇）")
+    paper = code and master.paper(code, "divider", DIVIDER_LABEL)
+    if not paper:
+        return
+    line = f"局部：{DIVIDER_LABEL} {paper}"
+    hits = [new for kind, new in rewritten
+            if kind == "item" and any(x.startswith(f"局部：{DIVIDER_LABEL} 隔板") for x in new)]
+    for new in hits:
+        new.append(line)
+    if hits:
+        notes.append(f"工單簡寫：共用色號 {code} → 隔板「{DIVIDER_LABEL} {paper}」（依 ERP 隔板用色紙）")
 
 
 def _line(line, master, notes):
@@ -212,6 +287,8 @@ def _order_line(line, notes):
             changed = True
         elif _ORDER_WORDS.fullmatch(seg):
             kept.append(seg)
+        elif _LEGS.fullmatch(seg):
+            changed = True  # 片數由 _apply_order_parts 改寫為腳尺寸行
         else:
             return None
     return (["/".join(kept)] if kept else []) if changed or kept else None

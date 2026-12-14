@@ -93,8 +93,9 @@ class BlockUITests(unittest.TestCase):
                                  [f"第 {i} 張（{q}件）" for i, q in enumerate(quantities, 1)])
                 for child, rows in zip(a["children"], shown):
                     self.assertEqual(rows, semantic_rows(child))
-                    self.assertFalse(child["ready"])
-                    self.assertTrue(self.app.button(key="dq_freeze:" + child["id"]).disabled)
+                    # 第 1 組只剩位置類（靠單）備註：可完成；其餘組仍有圖面／單位待確認。
+                    self.assertEqual(child["ready"], group == 1)
+                    self.assertEqual(self.app.button(key="dq_freeze:" + child["id"]).disabled, group != 1)
                     self.assertTrue(any(r["範圍"] == "共用" and r["群組內適用品項"] == "1、2、3、4" for r in rows))
                     self.assertTrue(all(r["來源原文"] == CASES[f"{group}-{style}"].splitlines()[int(r["來源行"]) - 1]
                                         for r in rows))
@@ -109,8 +110,9 @@ class BlockUITests(unittest.TestCase):
                 # 只有台尺換算後找不到近似主檔尺寸者可建立臨時件。
                 self.assertFalse(any("需要建立客製化新件" in e.label and "視為台尺" not in e.label
                                      for e in self.app.expander))
-                self.assertFalse(any(m.label == "本張報價（含稅）" for m in self.app.metric))
-                self.assertEqual([m.value for m in self.app.metric if m.label == "已知成本小計（非完整合計）"],
+                label = "本張完整成本" if group == 1 else "已知成本小計（非完整合計）"
+                self.assertEqual(any(m.label == "本張報價（含稅）" for m in self.app.metric), group == 1)
+                self.assertEqual([m.value for m in self.app.metric if m.label == label],
                                  [c["calc"]["known_cost"] for c in a["children"]])
                 self.assertFalse(self.ws.frozen)
                 self.assertFalse(any(s.startswith("INSERT") for s in self.sql))
@@ -130,7 +132,9 @@ class BlockUITests(unittest.TestCase):
         hole = next(r for r in first if r["部位"] == "桌面孔" and r["需求類型"] == "外部確認")
         self.assertEqual((hole["狀態"], hole["是否適用"], hole["可算本張總量"]), ("不適用", "否", ""))
         self.assertTrue(any(r["部位"] == "隔板" and r["狀態"] == "待圖面／訂單核對" for r in first))
-        self.assertEqual([m.value for m in self.app.metric], ["536.00", "302.00", "1812.00", "604.00"])
+        self.assertEqual([m.value for m in self.app.metric if m.label == "本張完整成本"],
+                         ["536.00", "302.00", "1812.00", "604.00"])
+        self.assertTrue(any("備註（不影響金額）：「格靠單」" in c.value for c in self.app.caption))
         self.assertEqual([next(r["可算本張總量"] for r in rows if r["需求類型"] == "挖孔") for rows in tables[1:]],
                          ["1", "6", "2"])
 
